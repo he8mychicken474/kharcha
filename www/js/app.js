@@ -5,6 +5,9 @@ import * as A from './analytics.js';
 import { donut, stackedBars, paceChart } from './charts.js';
 import { demoMessages, DEFAULT_BUDGETS } from './demo.js';
 import { canReadSms, readSms } from './sms-source.js';
+import { analysisCsv, budgetSummary, shareFile, copyText } from './export.js';
+
+const analysisData = () => analysisCsv(store.get().txns, { months: ui.exportMonths, hidePeople: ui.hidePeople });
 
 const $ = sel => document.querySelector(sel);
 const view = $('#view');
@@ -17,6 +20,7 @@ const ui = {
   month: A.monthKey(Date.now()),
   trendCat: 'all',
   q: '', filterCat: 'all',
+  exportMonths: 6, hidePeople: true,
 };
 
 // ---------- helpers ----------
@@ -165,7 +169,7 @@ function renderTrends() {
         const c = cat(r.id);
         const high = r.vsAvg !== null && r.vsAvg > 25 && r.now - r.avg > 300;
         const low = r.vsAvg !== null && r.vsAvg < -25 && r.avg - r.now > 300;
-        return `<tr><td>${c.icon} ${c.name}${high ? '<span class="flag">high</span>' : ''}${low ? '<span class="flag" style="background:rgba(34,197,94,.15);color:var(--good)">low</span>' : ''}</td>
+        return `<tr><td>${c.icon} ${c.name}${high ? '<span class="flag">high</span>' : ''}${low ? '<span class="flag" style="background:rgba(22,163,74,.12);color:var(--good)">low</span>' : ''}</td>
           <td class="muted">${inr(r.before)}</td><td><b>${inr(r.now)}</b></td>
           <td class="${r.delta > 0 ? 'up' : r.delta < 0 ? 'down' : ''}">${r.delta === 0 ? '–' : (r.delta > 0 ? '+' : '−') + inr(Math.abs(r.delta)).slice(1).replace(/^/, '₹')}${isFinite(r.pct) && r.before ? `<div class="small">${r.pct > 0 ? '+' : ''}${Math.round(r.pct)}%</div>` : r.before === 0 ? '<div class="small">new</div>' : ''}</td></tr>`;
       }).join('')}
@@ -279,6 +283,16 @@ function renderImport() {
     <div class="btn-row"><button class="btn" data-act="sync">Sync new SMS</button><button class="btn secondary" data-act="resync">Rescan all</button></div></section>`
   : `<section class="card"><h2>Reading SMS automatically</h2><p class="small muted" style="margin:0">Browsers can't read SMS. Install the Android app (APK from the GitHub repo's Actions or Releases page) and it reads your bank SMS on its own. Here you can paste messages or import a backup.</p></section>`}
 
+  <section class="card" style="border-color:#c7d2fe;background:linear-gradient(135deg,#eef2ff 0%,#ffffff 70%)">
+    <h2>Analyse with Claude <small>${s.txns.length} transactions</small></h2>
+    <p class="small muted" style="margin-top:0">Exports date, amount, category, merchant and payment mode. It never includes account numbers, UPI IDs or the SMS text. Share the file or paste the text into a Claude chat to get a breakdown.</p>
+    <div class="field"><label>Range</label><select id="exportRange">
+      ${[[3, 'Last 3 months'], [6, 'Last 6 months'], [12, 'Last 12 months'], [0, 'Everything']].map(([v, l]) => `<option value="${v}" ${ui.exportMonths === v ? 'selected' : ''}>${l}</option>`).join('')}
+    </select></div>
+    <label class="check"><input type="checkbox" id="hidePeople" ${ui.hidePeople ? 'checked' : ''} /> Hide the names of people I sent money to or got money from</label>
+    <div class="btn-row"><button class="btn" data-act="shareCsv">${canReadSms() ? 'Share CSV file' : 'Download CSV'}</button><button class="btn secondary" data-act="copyForClaude">Copy as text</button></div>
+  </section>
+
   <section class="card">
     <h2>Paste SMS</h2>
     <textarea id="pasteBox" placeholder="Paste one or more bank SMS here. Separate messages with a blank line.
@@ -357,10 +371,23 @@ const actions = {
     if (r.added) { $('#pasteBox').value = ''; }
     render();
   },
-  export() {
-    const blob = new Blob([store.exportJson()], { type: 'application/json' });
-    const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: `kharcha-backup-${new Date().toISOString().slice(0, 10)}.json` });
-    a.click(); URL.revokeObjectURL(a.href);
+  async export() {
+    try { await shareFile(`kharcha-backup-${new Date().toISOString().slice(0, 10)}.json`, store.exportJson(), 'application/json'); }
+    catch (e) { toast(e.message || 'Could not export'); }
+  },
+  async shareCsv() {
+    const { csv, count } = analysisData();
+    if (!count) return toast('No transactions in that range');
+    try { await shareFile(`kharcha-transactions-${new Date().toISOString().slice(0, 10)}.csv`, csv, 'text/csv'); }
+    catch (e) { toast(e.message || 'Could not share'); }
+  },
+  async copyForClaude() {
+    const { csv, count } = analysisData();
+    if (!count) return toast('No transactions in that range');
+    const s = store.get();
+    const text = `Here is my spending data from Kharcha (${count} transactions). ${budgetSummary(s.budgets)}\n` +
+      `"counted"=no means I excluded it from spending. Please analyse where my money goes, month-on-month changes, and where I can cut back.\n\n${csv}`;
+    toast(await copyText(text) ? `Copied ${count} transactions. Paste them into Claude` : 'Copy failed. Use Share CSV instead');
   },
   clear() { if (confirm('Delete every transaction, budget and rule on this device?')) { store.clearAll(); toast('All data deleted'); render(); } },
   add: openAdd,
@@ -406,6 +433,8 @@ document.addEventListener('input', e => {
   }
 });
 document.addEventListener('change', e => {
+  if (e.target.id === 'exportRange') ui.exportMonths = +e.target.value;
+  if (e.target.id === 'hidePeople') ui.hidePeople = e.target.checked;
   if (e.target.id === 'filterCat') { ui.filterCat = e.target.value; ui.keepScroll = true; render(); }
   if (e.target.dataset.budget) { store.setBudget(e.target.dataset.budget, parseFloat(e.target.value) || 0); toast('Budget saved'); }
   if (e.target.id === 'xmlFile' && e.target.files[0]) {

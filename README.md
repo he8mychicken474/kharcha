@@ -15,6 +15,7 @@ No bank login and no server. Everything is parsed and stored on your phone.
 - **Subscriptions and repeats.** Detects AutoPay/e-mandates and same-amount monthly or weekly payments, with the next expected date.
 - **Budgets.** Set an overall cap and a cap per category. A "use avg" shortcut suggests a budget from your history.
 - **Other ways in.** Paste SMS text, import an *SMS Backup & Restore* XML, or add cash spends by hand.
+- **Analyse with Claude.** On the Import tab, share a CSV of your transactions (Android share sheet: Drive, WhatsApp, Gmail, the Claude app) or copy them as text to paste into a chat. It leaves out account numbers, UPI IDs and SMS text, and can hide the names of people you paid or got money from.
 - **Backup.** Export and restore JSON. Demo data is included so you can try everything first.
 
 ### Banks and formats the parser handles
@@ -49,6 +50,7 @@ www/                     the whole app (plain ES modules, no build step)
   js/charts.js           tiny SVG charts (donut, stacked bars, pace line)
   js/app.js              UI: Home / Trends / Activity / Budgets / Import
   js/sms-source.js       bridge to the native plugin
+  js/export.js           analysis CSV, share sheet / download, clipboard
   js/demo.js             generates 4 months of realistic bank SMS for the demo
 android/                 Capacitor 7 Android shell
   app/src/main/java/app/kharcha/budget/SmsReaderPlugin.java   reads content://sms/inbox
