@@ -25,15 +25,22 @@ export const store = {
   /** Add parsed transactions, skipping ones already stored. Returns how many were new. */
   addTxns(list, source) {
     const seen = new Set(state.txns.map(t => t.id));
-    let added = 0;
+    // A statement row may be a payment already captured from SMS: match on amount, type and day (±1).
+    const day = ts => Math.floor((ts + 5.5 * 3600000) / 86400000);
+    const sameKey = (t, d) => `${t.type}|${t.amount}|${d}`;
+    const fromMessages = new Set();
+    if (source === 'statement') for (const t of state.txns) if (t.source !== 'statement') fromMessages.add(sameKey(t, day(t.date)));
+    let added = 0, merged = 0;
     for (const t of list) {
       if (!t || seen.has(t.id)) continue;
+      if (source === 'statement' && [-1, 0, 1].some(o => fromMessages.has(sameKey(t, day(t.date) + o)))) { merged++; continue; }
       seen.add(t.id);
       state.txns.push({ ...t, source, category: t.category || (t.type === 'credit' ? 'income' : categorize(t.merchantKey, t.vpa, state.rules)) });
       added++;
     }
     state.txns.sort((a, b) => b.date - a.date);
     save();
+    this.lastMerged = merged;
     return added;
   },
 

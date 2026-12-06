@@ -6,6 +6,31 @@ import { donut, stackedBars, paceChart } from './charts.js';
 import { demoMessages, DEFAULT_BUDGETS } from './demo.js';
 import { canReadSms, readSms } from './sms-source.js';
 import { analysisCsv, budgetSummary, shareFile, copyText } from './export.js';
+import { parseInboxText, parseStatementCsv } from './importers.js';
+
+const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const isStandalone = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
+// Ask the browser not to evict our data (Safari honours this for home-screen apps).
+navigator.storage?.persist?.().catch(() => {});
+
+const IOS_GUIDE = `
+  <h3>Set up iPhone auto-capture</h3>
+  <p class="muted small">One-time, about 2 minutes. Needs iOS 17 or later. Menu names can differ slightly between iOS versions.</p>
+  <ol class="steps">
+    <li>Open the <b>Shortcuts</b> app → <b>Automation</b> tab → <b>+</b> (New Automation) → <b>Message</b>.</li>
+    <li>Leave <i>Sender</i> as <b>Any</b> and <i>Message Contains</i> empty. Choose <b>Run Immediately</b> and turn <b>Notify When Run</b> off. Tap <b>Next</b> → <b>New Blank Automation</b>.</li>
+    <li>Add the action <b>Match Text</b>. Set the pattern to
+      <div class="raw" style="margin:6px 0">(?i)(debited|credited|spent|sent rs|withdrawn|txn|mandate)</div>
+      and set its text to <b>Shortcut Input</b>. Tap that and pick <b>Content</b> if it offers it.</li>
+    <li>Add <b>If</b>: <i>Matches</i> <b>has any value</b>.</li>
+    <li>Inside the If, add a <b>Text</b> action containing exactly:
+      <div class="raw" style="margin:6px 0">@@ <i>Current Date</i><br><i>Shortcut Input</i></div>
+      Insert <i>Current Date</i> as a variable. Tap it and set <b>Date Format → ISO 8601</b>.</li>
+    <li>Below that (still inside the If), add <b>Append to Text File</b>. Set the file path to <b>Shortcuts/kharcha-inbox.txt</b> (iCloud Drive) and turn <b>Make New Line</b> on.</li>
+    <li>Done. Each bank SMS now lands in that file. In Kharcha, tap <b>Sync iPhone inbox</b> and pick <b>iCloud Drive → Shortcuts → kharcha-inbox.txt</b>.</li>
+  </ol>
+  <p class="small muted">Only messages that match the pattern are saved, so personal chats don't go into the file. Kharcha then keeps only real bank transactions (OTPs, reminders and promos are dropped).</p>
+  <button class="btn block" data-close>Got it</button>`;
 
 const analysisData = () => analysisCsv(store.get().txns, { months: ui.exportMonths, hidePeople: ui.hidePeople });
 
@@ -281,7 +306,20 @@ function renderImport() {
   ${native ? `<section class="card"><h2>Bank SMS <small>${s.settings.lastSmsSync ? `last synced ${fmtDate(s.settings.lastSmsSync)}, ${fmtTime(s.settings.lastSmsSync)}` : 'not synced yet'}</small></h2>
     <p class="small muted">Reads transaction SMS from your inbox on this phone. Nothing leaves the device. New messages sync whenever you open the app.</p>
     <div class="btn-row"><button class="btn" data-act="sync">Sync new SMS</button><button class="btn secondary" data-act="resync">Rescan all</button></div></section>`
-  : `<section class="card"><h2>Reading SMS automatically</h2><p class="small muted" style="margin:0">Browsers can't read SMS. Install the Android app (APK from the GitHub repo's Actions or Releases page) and it reads your bank SMS on its own. Here you can paste messages or import a backup.</p></section>`}
+  : `${isIOS && !isStandalone ? `<section class="card" style="border-color:#bbf7d0;background:linear-gradient(135deg,#f0fdf4 0%,#ffffff 70%)">
+      <h2>📲 Add Kharcha to your home screen</h2>
+      <p class="small muted" style="margin:0">In Safari tap <b>Share</b> (the square with an arrow) → <b>Add to Home Screen</b>. It then opens full-screen like an app, and iOS keeps its data safe. In a normal Safari tab, iOS may clear site data that hasn't been used for a few weeks.</p></section>` : ''}
+    <section class="card"><h2>iPhone auto-capture <small>${s.settings.lastInboxSync ? `last synced ${fmtDate(s.settings.lastInboxSync)}` : 'not set up yet'}</small></h2>
+      <p class="small muted" style="margin-top:0">iPhones don't let apps read SMS, but a Shortcuts automation can save each bank SMS to a file in iCloud Drive as it arrives. Tap below and pick <b>kharcha-inbox.txt</b>. Re-importing the same file is safe because duplicates are skipped.</p>
+      <label class="btn block" style="text-align:center;display:block">Sync iPhone inbox<input type="file" id="inboxFile" accept=".txt,text/plain" hidden /></label>
+      <button class="link" data-act="iosGuide" style="margin-top:10px">How to set up the Shortcut (2 minutes) →</button>
+    </section>`}
+
+  <section class="card">
+    <h2>Bank statement <small>CSV</small></h2>
+    <p class="small muted" style="margin-top:0">Fill in older months from your net-banking statement: download it as <b>CSV</b> (HDFC calls it "Delimited"; for Excel files, open in Numbers and export as CSV). Payments already captured from SMS aren't added twice.</p>
+    <input type="file" id="statementFile" accept=".csv,text/csv,text/plain" />
+  </section>
 
   <section class="card" style="border-color:#c7d2fe;background:linear-gradient(135deg,#eef2ff 0%,#ffffff 70%)">
     <h2>Analyse with Claude <small>${s.txns.length} transactions</small></h2>
@@ -301,11 +339,11 @@ e.g. Rs.450.00 debited from A/c XX1234 on 05-12-26 to VPA zomato@hdfcbank (UPI R
     <button class="btn block" data-act="parsePaste" style="margin-top:10px">Add transactions</button>
   </section>
 
-  <section class="card">
+  ${isIOS ? '' : `<section class="card">
     <h2>Import an SMS backup</h2>
     <p class="small muted">Export your inbox with the free <b>SMS Backup &amp; Restore</b> Android app (XML), then pick the file. Only bank transaction messages are kept.</p>
     <input type="file" id="xmlFile" accept=".xml,text/xml" />
-  </section>
+  </section>`}
 
   <section class="card">
     <h2>Demo data</h2>
@@ -391,6 +429,7 @@ const actions = {
   },
   clear() { if (confirm('Delete every transaction, budget and rule on this device?')) { store.clearAll(); toast('All data deleted'); render(); } },
   add: openAdd,
+  iosGuide: () => openSheet(IOS_GUIDE),
   saveManual() {
     const amount = parseFloat($('#mAmt').value);
     const name = $('#mName').value.trim() || 'Cash';
@@ -437,6 +476,24 @@ document.addEventListener('change', e => {
   if (e.target.id === 'hidePeople') ui.hidePeople = e.target.checked;
   if (e.target.id === 'filterCat') { ui.filterCat = e.target.value; ui.keepScroll = true; render(); }
   if (e.target.dataset.budget) { store.setBudget(e.target.dataset.budget, parseFloat(e.target.value) || 0); toast('Budget saved'); }
+  if (e.target.id === 'inboxFile' && e.target.files[0]) {
+    e.target.files[0].text().then(text => {
+      const msgs = parseInboxText(text);
+      const r = store.importSms(msgs, 'iphone');
+      store.setSetting('lastInboxSync', Date.now());
+      toast(r.found ? `${r.found} transactions in ${msgs.length} messages · ${r.added} new` : `No bank transactions found in ${msgs.length} messages`);
+      render();
+    });
+  }
+  if (e.target.id === 'statementFile' && e.target.files[0]) {
+    e.target.files[0].text().then(text => {
+      const { txns, skipped, error } = parseStatementCsv(text);
+      if (error) { toast(error); return; }
+      const added = store.addTxns(txns, 'statement');
+      toast(`${txns.length} rows · ${added} new${store.lastMerged ? ` · ${store.lastMerged} already from SMS` : ''}${skipped ? ` · ${skipped} skipped` : ''}`);
+      render();
+    });
+  }
   if (e.target.id === 'xmlFile' && e.target.files[0]) {
     e.target.files[0].text().then(xml => {
       const msgs = parseSmsBackupXml(xml);
@@ -460,3 +517,8 @@ if (canReadSms()) {
 }
 
 render();
+
+// Offline support for the web / home-screen version (not needed inside the Android app).
+if ('serviceWorker' in navigator && !globalThis.Capacitor?.isNativePlatform?.() && location.protocol === 'https:') {
+  navigator.serviceWorker.register('sw.js').catch(() => {});
+}
