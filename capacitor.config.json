@@ -1,0 +1,8 @@
+{
+  "appId": "app.kharcha.budget",
+  "appName": "Kharcha",
+  "webDir": "www",
+  "android": {
+    "backgroundColor": "#0b0f17"
+  }
+}
